@@ -1,0 +1,1699 @@
+{
+  "name": "Exam & Quiz Generator - WF1 Main Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Exam & Quiz Generator",
+        "formDescription": "Upload your lecture PDFs and choose the quiz settings. You will receive a draft quiz (Google Form) and a PDF answer key by email. Nothing is shown to students until you approve it.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Lecture Name",
+              "placeholder": "e.g. Lecture 4 - Gradient Descent",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Lecturer Email",
+              "fieldType": "email",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Lecture PDFs",
+              "fieldType": "file",
+              "acceptFileTypes": ".pdf",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Number of Questions",
+              "fieldType": "number",
+              "placeholder": "20",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Easy %",
+              "fieldType": "number",
+              "placeholder": "30"
+            },
+            {
+              "fieldLabel": "Medium %",
+              "fieldType": "number",
+              "placeholder": "50"
+            },
+            {
+              "fieldLabel": "Hard %",
+              "fieldType": "number",
+              "placeholder": "20"
+            },
+            {
+              "fieldLabel": "Question Types",
+              "fieldType": "checkbox",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Multiple choice"
+                  },
+                  {
+                    "option": "True/False"
+                  },
+                  {
+                    "option": "Multiple select"
+                  },
+                  {
+                    "option": "Short answer"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Ownership Confirmation",
+              "fieldType": "checkbox",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "I confirm this lecture material is my own work (or I have the right to use it)"
+                  }
+                ]
+              },
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "formSubmittedText": "Received. Your draft quiz and answer key will arrive by email in a few minutes."
+            }
+          }
+        }
+      },
+      "id": "b311a4dd-7b15-471b-aceb-bef5c25c9740",
+      "name": "Lecturer Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        256,
+        816
+      ],
+      "webhookId": "b81b7dbe-9034-4043-a416-4d31dd9a22ed"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Validates the form, builds the run config, and prepares ONE Gemini request per PDF.\nconst f = $input.first().json;\nconst bin = $input.first().binary || {};\nconst get = (k, d = '') => (f[k] === undefined || f[k] === null || f[k] === '') ? d : f[k];\n\nconst email = String(get('Lecturer Email')).trim();\nif (!email) throw new Error('Lecturer email is required');\n\nconst own = f['Ownership Confirmation'];\nif (!(Array.isArray(own) ? own.length > 0 : !!own)) throw new Error('Ownership confirmation is required (questions are generated only from the lecturer\\'s own material).');\n\nconst n = parseInt(get('Number of Questions', 20), 10);\nif (!Number.isInteger(n) || n < 1 || n > 50) throw new Error('Number of Questions must be between 1 and 50');\n\nlet easy = get('Easy %', ''), medium = get('Medium %', ''), hard = get('Hard %', '');\nif (easy === '' && medium === '' && hard === '') { easy = 30; medium = 50; hard = 20; }\neasy = Number(easy || 0); medium = Number(medium || 0); hard = Number(hard || 0);\nif (Math.round(easy + medium + hard) !== 100) throw new Error(`Difficulty mix must total 100% (got ${easy + medium + hard}%)`);\n\nconst typeMap = { 'Multiple choice': 'mcq', 'True/False': 'true_false', 'Multiple select': 'multi_select', 'Short answer': 'short_answer' };\nlet types = get('Question Types', ['Multiple choice']);\nif (!Array.isArray(types)) types = [types];\ntypes = types.map(t => typeMap[t] || t).filter(Boolean);\nif (!types.length) types = ['mcq'];\n\nconst pdfKeys = Object.keys(bin).filter(k => (bin[k].mimeType || '').includes('pdf') || (bin[k].fileName || '').toLowerCase().endsWith('.pdf'));\nif (!pdfKeys.length) throw new Error('Please upload at least one PDF');\n\nconst stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);\nconst config = {\n  run_id: `RUN-${stamp}-${Math.random().toString(36).slice(2, 6)}`,\n  lecturer_email: email,\n  lecture_name: String(get('Lecture Name', 'Lecture')).trim(),\n  n, mix: { easy, medium, hard }, types,\n  max_attempts: 3,\n  submitted_at: new Date().toISOString()\n};\n\nconst PROMPT = 'Transcribe this PDF in full, page by page. Begin each page with a line exactly like [[PAGE 1]], [[PAGE 2]], ... using the physical page number (first page of the PDF = 1). Keep the original language of the text. Write formulas as plain text/LaTeX, tables as simple text rows, and describe each figure or diagram in one line as [FIGURE: ...]. If a page is a scanned image, read it (OCR). Output ONLY the transcription: no comments, no summaries, no markdown fences.';\n\nconst out = [];\nfor (const k of pdfKeys) {\n  const buf = await this.helpers.getBinaryDataBuffer(0, k);\n  out.push({ json: {\n    ...config,\n    file_name: bin[k].fileName || k,\n    body: {\n      contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'application/pdf', data: buf.toString('base64') } }, { text: PROMPT }] }],\n      generationConfig: { temperature: 0, maxOutputTokens: 65000 }\n    }\n  }});\n}\nreturn out;\n"
+      },
+      "id": "7af03609-5594-445c-ab15-dcdb8aa3b6d8",
+      "name": "Normalize & Split PDFs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        816
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "a4fc1123-da0c-4c93-869d-3eb75ef1418b",
+      "name": "Gemini - Transcribe PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        736,
+        816
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 8000,
+      "credentials": {
+        "googlePalmApi": {
+          "id": "",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// 1) Parse page-tagged transcription into chunks  2) Build the question plan (difficulty x type x source pages)  3) Emit batches of 5\nconst cfg = $('Normalize & Split PDFs').first().json;\nconst files = $('Normalize & Split PDFs').all();\n\nconst chunks = [];\n$input.all().forEach((it, i) => {\n  const fileName = files[i].json.file_name;\n  const text = (it.json?.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');\n  if (!text) throw new Error(`Gemini returned no text for ${fileName}: ${JSON.stringify(it.json).slice(0, 300)}`);\n  const re = /\\[\\[PAGE\\s+(\\d+)\\]\\]/g;\n  const marks = []; let m;\n  while ((m = re.exec(text))) marks.push({ page: +m[1], start: m.index, end: re.lastIndex });\n  if (!marks.length) throw new Error(`No [[PAGE n]] markers found for ${fileName}`);\n  marks.forEach((mk, j) => {\n    const body = text.slice(mk.end, j + 1 < marks.length ? marks[j + 1].start : text.length).trim();\n    chunks.push({ file: fileName, page: mk.page, text: body });\n  });\n});\n\nconst eligible = chunks.filter(c => c.text.length >= 200);\nif (!eligible.length) throw new Error('The PDFs contain too little readable text to generate questions.');\n\n// difficulty counts (largest remainder), interleaved so hard/easy are spread across the quiz\nconst N = cfg.n;\nconst entries = Object.entries(cfg.mix).map(([d, p]) => ({ d, exact: N * p / 100 }));\nentries.forEach(e => { e.c = Math.floor(e.exact); });\nlet left = N - entries.reduce((s, e) => s + e.c, 0);\nentries.sort((a, b) => (b.exact - b.c) - (a.exact - a.c));\nfor (let i = 0; i < left; i++) entries[i].c++;\nconst seq = [];\nentries.forEach(e => { for (let k = 0; k < e.c; k++) seq.push({ d: e.d, key: (k + 0.5) / e.c }); });\nseq.sort((a, b) => a.key - b.key || a.d.localeCompare(b.d));\n\n// each question gets a target page (spread evenly over the material) + the next page for context\nconst specs = seq.map((s, i) => {\n  const idx = Math.min(eligible.length - 1, Math.floor((i + 0.5) * eligible.length / N));\n  const base = eligible[idx];\n  const pages = [base];\n  const next = chunks.find(c => c.file === base.file && c.page === base.page + 1);\n  if (next && next.text.length >= 100) pages.push(next);\n  return { q_id: 'Q' + String(i + 1).padStart(2, '0'), type: cfg.types[i % cfg.types.length], difficulty: s.d, pages };\n});\n\nconst out = [];\nfor (let i = 0; i < specs.length; i += 5) {\n  out.push({ json: { run_id: cfg.run_id, max_attempts: cfg.max_attempts, batch_id: 'B' + (i / 5 + 1), specs: specs.slice(i, i + 5) } });\n}\nreturn out;\n"
+      },
+      "id": "393f108e-33ea-4b40-89e1-bffb13ec4b93",
+      "name": "Build Chunks & Plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        976,
+        816
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "69212d48-a694-4b9c-9a3a-e5e7d4b8358d",
+      "name": "Loop Over Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1216,
+        816
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\n// Builds the Writer prompt for the questions still pending (first pass = all, rewrite pass = only the rejected ones + feedback)\nconst j = $input.item.json;\nconst attempt = (j.attempt || 0) + 1;\nconst specs = j.specs;\nconst accepted = j.accepted || [];\nconst pendingIds = j.pending_ids || specs.map(s => s.q_id);\nconst feedback = j.feedback || {};\nconst pend = specs.filter(s => pendingIds.includes(s.q_id));\n\nlet prompt = `Write exactly ${pend.length} question(s): one per SPEC below. Use ONLY the SOURCE TEXT of that spec. Return the q_id exactly as given.\\n\\n`;\nfor (const s of pend) {\n  prompt += `=== SPEC ${s.q_id} | type: ${s.type} | difficulty: ${s.difficulty} ===\\nSOURCE TEXT:\\n`;\n  for (const p of s.pages) prompt += `--- FILE: ${p.file} | PAGE ${p.page} ---\\n${p.text}\\n`;\n  if (feedback[s.q_id]) prompt += `\\nYOUR PREVIOUS ATTEMPT WAS REJECTED BY THE REVIEWER. Write a NEW, corrected question that fixes every issue:\\n${feedback[s.q_id]}\\n`;\n  prompt += '\\n';\n}\nreturn { json: { ...j, attempt, accepted, pending_ids: pend.map(s => s.q_id), feedback, writer_prompt: prompt } };\n"
+      },
+      "id": "3b413ccb-965e-4a8f-8647-d61f87fafc1a",
+      "name": "Compose Writer Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1456,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.writer_prompt }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are an expert exam Question Writer for university lecturers.\n\nGROUNDING (strict)\n- Use ONLY the SOURCE TEXT given for each spec. Never use outside knowledge, textbooks or the web.\n- If the source text cannot support a good question of the requested type, return status=\"insufficient_source\" for that q_id (still fill all fields with empty values).\n- evidence_quote MUST be a verbatim quote (max 25 words) copied exactly from the source text that proves the correct answer. source_file and source_page must be where the quote appears.\n- Write in the same language as the source text.\n\nDIFFICULTY\n- easy = recall of a definition/fact; medium = understanding or applying a concept; hard = analysis, comparison or multi-step reasoning (still answerable from the text).\n\nTYPE RULES\n- mcq: exactly 4 options, exactly ONE correct (correct_index = [k]). Distractors must be plausible (common misconceptions or related concepts from the text), similar in length and style to the correct option, and clearly wrong according to the source. Never use \"all of the above\" / \"none of the above\". accepted_answers = [].\n- true_false: options = [\"True\",\"False\"], correct_index = [0] or [1]. The statement must be unambiguous and testable from the text. accepted_answers = [].\n- multi_select: 5 options, 2 or 3 correct (correct_index lists them). The question must say \"Select all that apply\". accepted_answers = [].\n- short_answer: options = [], correct_index = [], accepted_answers = 1 to 4 short acceptable answers (a word, number or short phrase).\n\nEXPLANATION\n- Explain why the correct answer is right and, for choice questions, why the main distractors are wrong. Keep it under 80 words.\n\nTOPIC\n- topic = a short label (2-4 words) of the concept tested.\n\nReturn ONLY the structured output."
+        }
+      },
+      "id": "5ee2863e-0800-42ec-91c9-0a310226748a",
+      "name": "Writer Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.2,
+      "position": [
+        1696,
+        944
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash",
+        "options": {
+          "temperature": 0.4
+        }
+      },
+      "id": "15ff3753-ed3c-46d8-8b00-1c8adf2a163b",
+      "name": "Writer Model (Gemini Flash)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1648,
+        1184
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\"type\": \"object\", \"properties\": {\"questions\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"q_id\": {\"type\": \"string\"}, \"status\": {\"type\": \"string\", \"enum\": [\"ok\", \"insufficient_source\"]}, \"type\": {\"type\": \"string\", \"enum\": [\"mcq\", \"true_false\", \"multi_select\", \"short_answer\"]}, \"topic\": {\"type\": \"string\"}, \"difficulty\": {\"type\": \"string\", \"enum\": [\"easy\", \"medium\", \"hard\"]}, \"question\": {\"type\": \"string\"}, \"options\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"correct_index\": {\"type\": \"array\", \"items\": {\"type\": \"integer\"}}, \"accepted_answers\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"explanation\": {\"type\": \"string\"}, \"evidence_quote\": {\"type\": \"string\"}, \"source_file\": {\"type\": \"string\"}, \"source_page\": {\"type\": \"integer\"}}, \"required\": [\"q_id\", \"status\", \"type\", \"topic\", \"difficulty\", \"question\", \"options\", \"correct_index\", \"accepted_answers\", \"explanation\", \"evidence_quote\", \"source_file\", \"source_page\"]}}}, \"required\": [\"questions\"]}"
+      },
+      "id": "82224996-e444-4907-9d8e-ce0d249ab5bf",
+      "name": "Writer Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        1808,
+        1184
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\n// Deterministic validation (no AI): schema, option rules, verbatim-evidence check, source-page check, duplicates.\nconst st = $('Compose Writer Input').item.json;\nconst out = $input.item.json.output;\nconst list = Array.isArray(out?.questions) ? out.questions : (Array.isArray(out) ? out : []);\n\nconst norm = s => String(s ?? '').toLowerCase().normalize('NFKC').replace(/[^\\p{L}\\p{N}]+/gu, ' ').trim();\nconst grams = (w, n) => { const g = new Set(); for (let i = 0; i + n <= w.length; i++) g.add(w.slice(i, i + n).join(' ')); return g; };\nconst coverage = (quote, page) => {\n  const q = norm(quote), p = norm(page);\n  if (!q) return 0;\n  if (p.includes(q)) return 1;\n  const qw = q.split(' '), pw = p.split(' ');\n  const n = Math.min(4, qw.length);\n  const qg = grams(qw, n), pg = grams(pw, n);\n  if (!qg.size) return 0;\n  let hit = 0; qg.forEach(x => { if (pg.has(x)) hit++; });\n  return hit / qg.size;\n};\nconst words = s => new Set(norm(s).split(' ').filter(w => w.length > 2));\nconst jaccard = (a, b) => { const A = words(a), B = words(b); let i = 0; A.forEach(x => { if (B.has(x)) i++; }); const u = A.size + B.size - i; return u ? i / u : 0; };\nconst BAD_OPT = /(all|none) of the above|كل ما سبق|جميع ما سبق|لا شيء مما سبق|لا شيء مما ذكر/i;\n\nconst specs = Object.fromEntries(st.specs.map(s => [s.q_id, s]));\nconst candidates = [], det_failed = [];\n\nfor (const id of st.pending_ids) {\n  const spec = specs[id];\n  const q = list.find(x => x && x.q_id === id);\n  if (!q) { det_failed.push({ q_id: id, issues: ['No question was returned for this spec. Return exactly one question for it.'], raw: null }); continue; }\n\n  const issues = [];\n  if (q.status === 'insufficient_source') issues.push('Source text was judged insufficient: pick a different concrete fact or concept on the given pages.');\n  q.type = spec.type; q.difficulty = spec.difficulty;\n  q.options = Array.isArray(q.options) ? q.options.map(String) : [];\n  q.correct_index = Array.isArray(q.correct_index) ? q.correct_index.map(Number) : [];\n  q.accepted_answers = Array.isArray(q.accepted_answers) ? q.accepted_answers.map(String) : [];\n  if (q.type === 'true_false') q.options = ['True', 'False'];\n\n  if (String(q.question || '').trim().length < 10) issues.push('Question text is empty or too short.');\n  if (!String(q.explanation || '').trim()) issues.push('Missing explanation.');\n\n  const norms = q.options.map(norm);\n  if (new Set(norms).size !== norms.length || norms.some(x => !x)) issues.push('Options must be non-empty and unique.');\n  if (q.options.some(o => BAD_OPT.test(o))) issues.push('Do not use \"all/none of the above\" options.');\n  const inRange = q.correct_index.every(i => Number.isInteger(i) && i >= 0 && i < q.options.length);\n\n  if (q.type === 'mcq') {\n    if (q.options.length !== 4) issues.push('MCQ needs exactly 4 options.');\n    if (q.correct_index.length !== 1 || !inRange) issues.push('MCQ needs exactly one valid correct_index.');\n  } else if (q.type === 'true_false') {\n    if (q.correct_index.length !== 1 || !inRange) issues.push('True/False needs exactly one valid correct_index (0 or 1).');\n  } else if (q.type === 'multi_select') {\n    if (q.options.length < 4 || q.options.length > 6) issues.push('Multiple-select needs 4 to 6 options.');\n    if (q.correct_index.length < 2 || q.correct_index.length >= q.options.length || !inRange) issues.push('Multiple-select needs 2+ correct options (but not all).');\n  } else if (q.type === 'short_answer') {\n    q.options = []; q.correct_index = [];\n    if (!q.accepted_answers.length) issues.push('Short answer needs at least one accepted answer.');\n  }\n\n  // verbatim evidence + page check (auto-corrects the page if the quote is on the other context page)\n  const ordered = [...spec.pages].sort((a, b) => (b.page === q.source_page ? 1 : 0) - (a.page === q.source_page ? 1 : 0));\n  let best = null;\n  for (const p of ordered) { const c = coverage(q.evidence_quote, p.text); if (!best || c > best.c) best = { c, p }; }\n  if (String(q.evidence_quote || '').trim().length < 15) issues.push('evidence_quote is missing or too short.');\n  else if (!best || best.c < 0.8) issues.push('evidence_quote is not a verbatim quote from the source pages. Copy an exact sentence from the source text.');\n  else { q.source_page = best.p.page; q.source_file = best.p.file; }\n\n  if ([...st.accepted, ...candidates].some(o => jaccard(o.question, q.question) > 0.7)) issues.push('Too similar to another question in this quiz: test a different fact.');\n\n  if (issues.length) det_failed.push({ q_id: id, issues, raw: q });\n  else candidates.push(q);\n}\n\nlet review_prompt = '';\nif (candidates.length) {\n  review_prompt = `Review ${candidates.length} question(s). Work ONLY from the SOURCE TEXT shown for each.\\n\\n`;\n  for (const q of candidates) {\n    review_prompt += `=== ${q.q_id} | type: ${q.type} | claimed difficulty: ${q.difficulty} ===\\nQUESTION: ${q.question}\\n`;\n    if (q.options.length) review_prompt += 'OPTIONS:\\n' + q.options.map((o, i) => `  [${i}] ${o}`).join('\\n') + '\\n';\n    review_prompt += `CITED EVIDENCE (${q.source_file}, p.${q.source_page}): \"${q.evidence_quote}\"\\nSOURCE TEXT:\\n`;\n    for (const p of specs[q.q_id].pages) review_prompt += `--- ${p.file} | PAGE ${p.page} ---\\n${p.text}\\n`;\n    review_prompt += '\\n';\n  }\n}\nreturn { json: { ...st, candidates, det_failed, review_prompt } };\n"
+      },
+      "id": "5a404074-83b5-40db-94ad-8854e12bd314",
+      "name": "Validate Questions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1968,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "55713053-69ab-4504-b778-822c05518d6e",
+              "leftValue": "={{ $json.candidates.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8fe7494c-bdc9-4bd1-9ee5-48dc4c4afac4",
+      "name": "Any to Review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2176,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.review_prompt }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are a strict, independent exam Reviewer. You do NOT know which answer the author intended.\n\nFor EACH question, using ONLY the SOURCE TEXT provided:\n1. SOLVE it yourself first. For choice questions return the index/indices of the option(s) you believe are correct in reviewer_answer_index. For short-answer questions put your answer in reviewer_answer_text (and leave reviewer_answer_index empty).\n2. Check the CITED EVIDENCE: set evidence_supports_answer=true only if that quote, in context, clearly supports the answer you chose.\n3. Fill checks:\n   - single_correct_answer: exactly one option is defensible (or exactly the right set for multi-select)\n   - distractors_plausible: wrong options are believable, not silly or obviously different in style/length\n   - no_ambiguity: the question has one clear reading and cannot be answered differently by a careful student\n   - difficulty_matches: the claimed difficulty is reasonable\n4. verdict = \"fail\" if ANY of these is true: the answer is not supported by the source, more than one option is defensible, the question is ambiguous or trick-worded, distractors are implausible, or the question needs outside knowledge. A difficulty mismatch alone is NOT a failure.\n5. For every failure list concrete issues and give fix_instructions the writer can follow.\n\nBe skeptical. Do not give the benefit of the doubt. Return ONLY the structured output with one review per q_id."
+        }
+      },
+      "id": "a60f70a8-7540-4e8b-ab57-8f760fa19791",
+      "name": "Reviewer Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        848
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash",
+        "options": {
+          "temperature": 0
+        }
+      },
+      "id": "d5ee8191-1a0b-40ba-9477-ac6ffcc4d4cf",
+      "name": "Reviewer Model (Gemini Pro)",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        2336,
+        1088
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\"type\": \"object\", \"properties\": {\"reviews\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"q_id\": {\"type\": \"string\"}, \"reviewer_answer_index\": {\"type\": \"array\", \"items\": {\"type\": \"integer\"}}, \"reviewer_answer_text\": {\"type\": \"string\"}, \"evidence_supports_answer\": {\"type\": \"boolean\"}, \"checks\": {\"type\": \"object\", \"properties\": {\"single_correct_answer\": {\"type\": \"boolean\"}, \"distractors_plausible\": {\"type\": \"boolean\"}, \"no_ambiguity\": {\"type\": \"boolean\"}, \"difficulty_matches\": {\"type\": \"boolean\"}}}, \"issues\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"fix_instructions\": {\"type\": \"string\"}, \"verdict\": {\"type\": \"string\", \"enum\": [\"pass\", \"fail\"]}}, \"required\": [\"q_id\", \"reviewer_answer_index\", \"reviewer_answer_text\", \"evidence_supports_answer\", \"checks\", \"issues\", \"fix_instructions\", \"verdict\"]}}}, \"required\": [\"reviews\"]}"
+      },
+      "id": "705d0022-347d-4fc1-b585-101545bc997f",
+      "name": "Reviewer Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        2496,
+        1088
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\n// Combines deterministic validation + blind-solve comparison + reviewer verdict. Accepts, or sends feedback back to the Writer.\nconst st = $('Validate Questions').item.json;\nconst rv = $input.item.json.output?.reviews ?? [];   // empty when the reviewer was skipped\nconst specs = Object.fromEntries(st.specs.map(s => [s.q_id, s]));\nconst sameSet = (a, b) => { a = [...(a || [])].map(Number).sort(); b = [...(b || [])].map(Number).sort(); return a.length === b.length && a.every((v, i) => v === b[i]); };\n\nconst accepted = [...st.accepted];\nconst feedback = {};\nconst pending = [];\nconst lastTry = {};\n\nfor (const id of st.pending_ids) {\n  const det = st.det_failed.find(d => d.q_id === id);\n  const cand = st.candidates.find(c => c.q_id === id);\n  let issues = [];\n\n  if (det) {\n    issues = det.issues;\n    lastTry[id] = det.raw;\n  } else {\n    lastTry[id] = cand;\n    const r = rv.find(x => x.q_id === id);\n    if (!r) issues.push('Reviewer returned no verdict.');\n    else {\n      if (r.verdict !== 'pass') issues.push(...(r.issues || []), r.fix_instructions || '');\n      if (cand.type !== 'short_answer' && !sameSet(r.reviewer_answer_index, cand.correct_index))\n        issues.push(`An independent solver chose [${(r.reviewer_answer_index || []).join(',')}] but your correct_index was [${cand.correct_index.join(',')}]: the question is ambiguous or the answer is wrong.`);\n      if (r.evidence_supports_answer === false) issues.push('The evidence quote does not clearly support the answer.');\n    }\n    issues = issues.filter(Boolean);\n    if (!issues.length) {\n      accepted.push({ ...cand, review_status: st.attempt > 1 ? 'approved_after_rewrite' : 'approved', attempts: st.attempt, review_notes: '' });\n      continue;\n    }\n  }\n  pending.push(id);\n  const prev = lastTry[id]?.question ? `Previous question: \"${lastTry[id].question}\"\\n` : '';\n  feedback[id] = `${prev}Issues:\\n- ${issues.join('\\n- ')}`;\n}\n\nconst exhausted = pending.length > 0 && st.attempt >= st.max_attempts;\nif (exhausted) {\n  for (const id of pending) {\n    const spec = specs[id];\n    const base = lastTry[id] || { q_id: id, type: spec.type, difficulty: spec.difficulty, topic: '', question: '[NO VALID QUESTION GENERATED]', options: [], correct_index: [], accepted_answers: [], explanation: '', evidence_quote: '', source_file: spec.pages[0].file, source_page: spec.pages[0].page };\n    accepted.push({ ...base, review_status: 'needs_human_review', attempts: st.attempt, review_notes: feedback[id] });\n  }\n}\nconst done = pending.length === 0 || exhausted;\nreturn { json: { ...st, accepted, pending_ids: done ? [] : pending, feedback, done, rejected_events: (st.rejected_events || 0) + pending.length } };\n"
+      },
+      "id": "5b63fdc3-b7be-4435-b96f-01f043cb303e",
+      "name": "Decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2656,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6853cda1-1c0d-4db1-9751-af1c705b2d1b",
+              "leftValue": "={{ $json.done }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d190d678-f618-45e2-8f93-54098604ef6f",
+      "name": "Batch Done?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2880,
+        944
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst cfg = $('Normalize & Split PDFs').first().json;\nconst rows = [];\nfor (const it of $input.all()) rows.push(...(it.json.accepted || []));\nrows.sort((a, b) => a.q_id.localeCompare(b.q_id));\nconst now = new Date().toISOString();\nreturn rows.map(q => ({ json: {\n  row_key: `${cfg.run_id}|${q.q_id}`,\n  run_id: cfg.run_id,\n  q_id: q.q_id,\n  lecture: cfg.lecture_name,\n  topic: q.topic || '',\n  difficulty: q.difficulty,\n  type: q.type,\n  question: q.question,\n  options: JSON.stringify(q.options || []),\n  correct: JSON.stringify(q.correct_index || []),\n  accepted_answers: JSON.stringify(q.accepted_answers || []),\n  explanation: q.explanation || '',\n  source_file: q.source_file || '',\n  source_page: q.source_page ?? '',\n  evidence_quote: q.evidence_quote || '',\n  review_status: q.review_status,\n  attempts: q.attempts,\n  review_notes: q.review_notes || '',\n  lecturer: cfg.lecturer_email,\n  created_at: now\n}}));\n"
+      },
+      "id": "f70bbe19-6b6b-4158-85e6-2c073d9ad9f6",
+      "name": "Flatten Questions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1456,
+        656
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "1JBnwz4p9VKRooEMS94P_wx5yRozNWVmNm9KomIZKi8Q",
+          "mode": "list",
+          "cachedResultName": "Quiz Generator DB",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1JBnwz4p9VKRooEMS94P_wx5yRozNWVmNm9KomIZKi8Q/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "QuestionBank",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1JBnwz4p9VKRooEMS94P_wx5yRozNWVmNm9KomIZKi8Q/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "row_key"
+          ],
+          "schema": [
+            {
+              "id": "row_key",
+              "displayName": "row_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "run_id",
+              "displayName": "run_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "q_id",
+              "displayName": "q_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "lecture",
+              "displayName": "lecture",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "topic",
+              "displayName": "topic",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "difficulty",
+              "displayName": "difficulty",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "type",
+              "displayName": "type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "question",
+              "displayName": "question",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "options",
+              "displayName": "options",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "correct",
+              "displayName": "correct",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "accepted_answers",
+              "displayName": "accepted_answers",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "explanation",
+              "displayName": "explanation",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "source_file",
+              "displayName": "source_file",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "source_page",
+              "displayName": "source_page",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "evidence_quote",
+              "displayName": "evidence_quote",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "review_status",
+              "displayName": "review_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "attempts",
+              "displayName": "attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "review_notes",
+              "displayName": "review_notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "lecturer",
+              "displayName": "lecturer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "created_at",
+              "displayName": "created_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "ecbfdd80-0afd-415d-b575-eb6d85176b0c",
+      "name": "Save to Question Bank",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1680,
+        656
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst cfg = $('Normalize & Split PDFs').first().json;\nreturn [{ json: { form_create_body: { info: {\n  title: `${cfg.lecture_name} - Quiz (DRAFT)`,\n  documentTitle: `${cfg.lecture_name} - Quiz [${cfg.run_id}]`\n}}}}];\n"
+      },
+      "id": "172be2f5-b69b-48c6-b680-733fd428a661",
+      "name": "Build Form Body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1904,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://forms.googleapis.com/v1/forms",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.form_create_body) }}",
+        "options": {}
+      },
+      "id": "a05e02dc-fb4a-4cda-ba04-3bc784bed496",
+      "name": "Forms - Create",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2128,
+        656
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleOAuth2Api": {
+          "id": "",
+          "name": "Google account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Turns approved questions into a Google Forms batchUpdate (quiz mode, auto-graded, explanation shown as feedback).\nconst formId = $input.first().json.formId;\nconst responderUri = $input.first().json.responderUri;\nconst SHOW_SOURCE_TO_STUDENTS = false;   // set true to show \"Source: file p.X\" under each question\n\nconst rows = $('Flatten Questions').all().map(i => i.json).filter(r => r.review_status !== 'needs_human_review');\nconst requests = [{ updateSettings: { settings: { quizSettings: { isQuiz: true } }, updateMask: 'quizSettings.isQuiz' } }];\n\nrows.forEach((r, idx) => {\n  const opts = JSON.parse(r.options), corr = JSON.parse(r.correct), acc = JSON.parse(r.accepted_answers);\n  const points = r.difficulty === 'hard' ? 3 : r.difficulty === 'medium' ? 2 : 1;\n  const grading = { pointValue: points, whenRight: { text: r.explanation }, whenWrong: { text: r.explanation } };\n  let question;\n  if (r.type === 'short_answer') {\n    grading.correctAnswers = { answers: acc.map(a => ({ value: a })) };\n    question = { required: true, grading, textQuestion: { paragraph: false } };\n  } else {\n    grading.correctAnswers = { answers: corr.map(i => ({ value: opts[i] })) };\n    question = { required: true, grading, choiceQuestion: {\n      type: r.type === 'multi_select' ? 'CHECKBOX' : 'RADIO',\n      options: opts.map(o => ({ value: o })),\n      shuffle: r.type !== 'true_false'\n    }};\n  }\n  let description = `Topic: ${r.topic} | ${r.difficulty} | ${points} pt`;\n  if (SHOW_SOURCE_TO_STUDENTS) description += ` | Source: ${r.source_file} p.${r.source_page}`;\n  requests.push({ createItem: { item: { title: r.question, description, questionItem: { question } }, location: { index: idx } } });\n});\n\nreturn [{ json: { formId, responderUri, form_edit_url: `https://docs.google.com/forms/d/${formId}/edit`, batch_body: { requests } } }];\n"
+      },
+      "id": "f67f83a0-17a8-45d9-86fb-f4b96af37ace",
+      "name": "Build Quiz Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2336,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://forms.googleapis.com/v1/forms/{{ $json.formId }}:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.batch_body) }}",
+        "options": {}
+      },
+      "id": "eb0644f0-3e7a-4d02-8e4d-4a6fd89005f0",
+      "name": "Forms - Add Quiz Items",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2560,
+        656
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleOAuth2Api": {
+          "id": "",
+          "name": "Google account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst cfg = $('Normalize & Split PDFs').first().json;\nconst form = $('Build Quiz Items').first().json;\nconst rows = $('Flatten Questions').all().map(i => i.json);\nconst esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\n\nconst ok = rows.filter(r => r.review_status !== 'needs_human_review');\nconst flagged = rows.filter(r => r.review_status === 'needs_human_review');\nconst rewritten = rows.filter(r => r.review_status === 'approved_after_rewrite').length;\n\nconst block = (r, label) => {\n  const opts = JSON.parse(r.options), corr = JSON.parse(r.correct), acc = JSON.parse(r.accepted_answers);\n  const body = opts.length\n    ? '<ol type=\"A\" class=\"opts\">' + opts.map((o, i) => `<li class=\"${corr.includes(i) ? 'correct' : ''}\" dir=\"auto\">${esc(o)}${corr.includes(i) ? ' &#10004;' : ''}</li>`).join('') + '</ol>'\n    : `<p class=\"correct\" dir=\"auto\">Accepted answers: ${esc(acc.join(' / '))}</p>`;\n  return `<div class=\"q\"><div class=\"meta\">${label} &middot; ${esc(r.topic)} &middot; ${esc(r.difficulty)} &middot; ${esc(r.type)}</div>\n<div class=\"qt\" dir=\"auto\">${esc(r.question)}</div>${body}\n<div class=\"exp\" dir=\"auto\"><b>Explanation:</b> ${esc(r.explanation)}</div>\n<div class=\"src\">Source: ${esc(r.source_file)}, page ${esc(r.source_page)}</div></div>`;\n};\n\nlet html = `<!doctype html><html><head><meta charset=\"utf-8\"><style>\nbody{font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#222;line-height:1.45}\nh1{font-size:20px;margin:0 0 4px}.sub{color:#666;margin-bottom:16px}\n.q{border:1px solid #ddd;border-radius:6px;padding:10px 12px;margin:10px 0;page-break-inside:avoid}\n.meta{color:#666;font-size:10px;text-transform:uppercase;letter-spacing:.4px}.qt{font-weight:bold;margin:4px 0}\n.opts{margin:6px 0 6px 18px;padding:0}.correct{color:#0a7a2f;font-weight:bold}\n.exp{background:#f6f8fa;padding:6px 8px;border-radius:4px;margin-top:6px}.src{color:#888;font-size:10px;margin-top:4px}\n.warn{background:#fff3cd;border:1px solid #ffe08a;padding:8px 10px;border-radius:6px;margin:16px 0}\n</style></head><body><h1>Answer Key - ${esc(cfg.lecture_name)}</h1>\n<div class=\"sub\">Run ${esc(cfg.run_id)} &middot; ${ok.length} questions in the quiz &middot; Confidential: lecturer only</div>`;\nok.forEach((r, i) => { html += block(r, 'Q' + (i + 1)); });\nif (flagged.length) {\n  html += `<div class=\"warn\"><b>${flagged.length} question(s) could not be validated automatically and were NOT added to the quiz.</b> Review them in the Question Bank sheet.</div>`;\n  flagged.forEach(r => { html += block(r, r.q_id + ' (needs review)'); });\n}\nhtml += '</body></html>';\n\nconst status = flagged.length ? `${ok.length} of ${cfg.n} questions are in the quiz; ${flagged.length} need your manual review.` : `All ${ok.length} questions passed automated review.`;\nconst email_html = `<p>Hello,</p>\n<p>Your draft quiz for <b>${esc(cfg.lecture_name)}</b> is ready.</p>\n<ul>\n<li><b>Status:</b> ${esc(status)}</li>\n<li><b>Rewritten after review:</b> ${rewritten}</li>\n<li><b>Draft Google Form (edit &amp; preview):</b> <a href=\"${form.form_edit_url}\">${form.form_edit_url}</a></li>\n<li><b>Answer key:</b> attached (PDF)</li>\n<li><b>Question bank:</b> saved in your Google Sheet (run ${esc(cfg.run_id)}), tagged by topic and difficulty; every question lists its source file and page.</li>\n</ul>\n<p><b>Nothing is visible to students yet.</b> Please review the questions. You will get a second email asking you to approve publishing.</p>`;\n\nreturn [{ json: {\n  html, email_html,\n  pdf_body: { source: html, use_print: true, format: 'A4', margin: '15mm' },\n  form_edit_url: form.form_edit_url, responder_uri: form.responderUri,\n  run_log: { run_id: cfg.run_id, lecture: cfg.lecture_name, lecturer: cfg.lecturer_email, requested: cfg.n, in_form: ok.length, needs_human: flagged.length, rewritten, form_id: form.formId, form_edit_url: form.form_edit_url, status: 'pending_approval', created_at: new Date().toISOString() }\n}}];\n"
+      },
+      "id": "2b7d68b7-8b13-49ab-9aa5-e4c1e70ad1c8",
+      "name": "Build Answer Key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2784,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.pdfshift.io/v3/convert/pdf",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.pdf_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "answer_key"
+            }
+          }
+        }
+      },
+      "id": "10601d37-407c-405c-af06-94cfe7724c6a",
+      "name": "PDF - Render Answer Key",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3008,
+        656
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "",
+          "name": "Unnamed credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "\nconst b = $input.item.binary.answer_key;\nb.fileName = 'Answer_Key_' + $('Normalize & Split PDFs').first().json.run_id + '.pdf';\nb.mimeType = 'application/pdf';\nreturn { json: {}, binary: { answer_key: b } };\n"
+      },
+      "id": "4d062f38-0b81-4390-b326-15494f4269e5",
+      "name": "Name PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3216,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Normalize & Split PDFs').first().json.lecturer_email }}",
+        "subject": "={{ 'Draft quiz ready for review: ' + $('Normalize & Split PDFs').first().json.lecture_name }}",
+        "message": "={{ $('Build Answer Key').first().json.email_html }}",
+        "options": {
+          "appendAttribution": false,
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "answer_key"
+              }
+            ]
+          }
+        }
+      },
+      "id": "07e00182-2b0a-44fa-aec2-37cf5da90f38",
+      "name": "Email Lecturer - Draft Package",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3440,
+        656
+      ],
+      "webhookId": "203d1b62-f77d-4492-8c22-5a52eef1553e",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "",
+          "name": "Gmail account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nreturn [{ json: $('Build Answer Key').first().json.run_log }];\n"
+      },
+      "id": "7428e0c8-072b-42c7-b1b5-7030e936a9f9",
+      "name": "Prepare Run Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3664,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "1JBnwz4p9VKRooEMS94P_wx5yRozNWVmNm9KomIZKi8Q",
+          "mode": "list",
+          "cachedResultName": "Quiz Generator DB",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1JBnwz4p9VKRooEMS94P_wx5yRozNWVmNm9KomIZKi8Q/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1152402668,
+          "mode": "list",
+          "cachedResultName": "Runs",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1JBnwz4p9VKRooEMS94P_wx5yRozNWVmNm9KomIZKi8Q/edit#gid=1152402668"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "run_id"
+          ],
+          "schema": [
+            {
+              "id": "run_id",
+              "displayName": "run_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "lecture",
+              "displayName": "lecture",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lecturer",
+              "displayName": "lecturer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "requested",
+              "displayName": "requested",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "in_form",
+              "displayName": "in_form",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "needs_human",
+              "displayName": "needs_human",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "rewritten",
+              "displayName": "rewritten",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "form_id",
+              "displayName": "form_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "form_edit_url",
+              "displayName": "form_edit_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "created_at",
+              "displayName": "created_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "1725ccee-3163-43db-ad23-c4a78f0c6232",
+      "name": "Log Run",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3888,
+        656
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "sendTo": "={{ $('Normalize & Split PDFs').first().json.lecturer_email }}",
+        "subject": "={{ 'Approve publishing: ' + $('Normalize & Split PDFs').first().json.lecture_name }}",
+        "message": "={{ 'Have you reviewed the questions? Draft form: ' + $('Build Answer Key').first().json.form_edit_url + '\\n\\nApprove to open the quiz to students. Keep as draft to leave it hidden.' }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Approve and publish to students",
+            "disapproveLabel": "Keep as draft"
+          }
+        },
+        "options": {}
+      },
+      "id": "7aa9619e-27d0-4e22-8e8d-9c9d0dbb8aa3",
+      "name": "Approval - Publish to Students?",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4096,
+        656
+      ],
+      "webhookId": "e2b9ab6c-045c-483a-bd85-4f918c540fb5",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "",
+          "name": "Gmail account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "91f8350b-f0d2-4114-a2a7-524aab2e941b",
+              "leftValue": "={{ $json.data.approved }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4a040531-4deb-4132-aaa6-e100a204ff38",
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4320,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://forms.googleapis.com/v1/forms/{{ $('Build Quiz Items').first().json.formId }}:setPublishSettings",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ publishSettings: { publishState: { isPublished: true, isAcceptingResponses: true } }, updateMask: '*' }) }}",
+        "options": {}
+      },
+      "id": "519f4860-0192-459d-baca-bab6f74d502a",
+      "name": "Forms - Publish",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4544,
+        560
+      ],
+      "credentials": {
+        "googleOAuth2Api": {
+          "id": "",
+          "name": "Google account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "1JBnwz4p9VKRooEMS94P_wx5yRozNWVmNm9KomIZKi8Q",
+          "mode": "list",
+          "cachedResultName": "Quiz Generator DB",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1JBnwz4p9VKRooEMS94P_wx5yRozNWVmNm9KomIZKi8Q/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1152402668,
+          "mode": "list",
+          "cachedResultName": "Runs",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1JBnwz4p9VKRooEMS94P_wx5yRozNWVmNm9KomIZKi8Q/edit#gid=1152402668"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "run_id": "={{ $('Build Answer Key').first().json.run_log.run_id }}",
+            "status": "approved_published"
+          },
+          "matchingColumns": [
+            "run_id"
+          ],
+          "schema": [
+            {
+              "id": "run_id",
+              "displayName": "run_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lecture",
+              "displayName": "lecture",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "lecturer",
+              "displayName": "lecturer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "requested",
+              "displayName": "requested",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "in_form",
+              "displayName": "in_form",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "needs_human",
+              "displayName": "needs_human",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "rewritten",
+              "displayName": "rewritten",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "form_id",
+              "displayName": "form_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "form_edit_url",
+              "displayName": "form_edit_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "created_at",
+              "displayName": "created_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "e8e96d6b-028b-44ce-a1b9-e48c920635bf",
+      "name": "Mark Published",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        4768,
+        560
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Normalize & Split PDFs').first().json.lecturer_email }}",
+        "subject": "={{ 'Quiz published: ' + $('Normalize & Split PDFs').first().json.lecture_name }}",
+        "message": "={{ '<p>Approval recorded. Student link: <a href=\"' + $('Build Answer Key').first().json.responder_uri + '\">' + $('Build Answer Key').first().json.responder_uri + '</a></p><p>If the Form does not accept responses yet, open it and press Publish/Send once.</p><p>Student answers and scores are visible only to you (and to each student if you enable score release).</p>' }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "79760be9-0ae6-4d46-ae1f-6ba24cd40ca1",
+      "name": "Email Lecturer - Published",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4976,
+        560
+      ],
+      "webhookId": "38ef6dc3-5146-4adf-8c19-dc0ce796e5ee",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "",
+          "name": "Gmail account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Exam & Quiz Generator - WF-1 (Main pipeline)\n**Form -> PDF transcription (page-tagged) -> plan -> Writer -> deterministic validation -> blind-solve Reviewer -> rewrite loop (max 3) -> Question Bank -> Google Form quiz -> PDF answer key -> email -> approval -> publish.**\n\nSetup checklist:\n1. Credentials: Gemini API key, Google Sheets, Gmail, Google OAuth2 API (enable *Forms API* + *Drive API*; scope `forms.body`), PDFShift (Basic auth: user `api`, password = API key).\n2. Create a Google Sheet with tabs **QuestionBank** and **Runs**, paste the spreadsheet ID into the 3 Sheets nodes.\n3. QuestionBank header row: row_key, run_id, q_id, lecture, topic, difficulty, type, question, options, correct, accepted_answers, explanation, source_file, source_page, evidence_quote, review_status, attempts, review_notes, lecturer, created_at\n4. Runs header row: run_id, lecture, lecturer, requested, in_form, needs_human, rewritten, form_id, form_edit_url, status, created_at",
+        "height": 340,
+        "width": 720,
+        "color": 4
+      },
+      "id": "f69a6d6c-ecdf-4efc-b3ad-7baf4c942507",
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        256,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Quality gates\n- **Layer 1 (code):** schema, option rules, evidence_quote must exist verbatim on the cited page, duplicate check.\n- **Layer 2 (AI):** Reviewer solves each question blind; its answer must equal the Writer's answer.\n- Failed questions go back to the Writer with feedback (max 3 tries) and are flagged `needs_human_review` instead of silently dropped.\nSwap the Reviewer model for Claude/OpenAI chat model for even less correlated errors.",
+        "height": 200,
+        "width": 560,
+        "color": 6
+      },
+      "id": "b39207d8-6cc5-44ad-94d3-23b244a292c6",
+      "name": "Note 2",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1840,
+        1312
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### Guardrails\n- Ownership checkbox is mandatory.\n- Form stays unpublished until the lecturer approves by email.\n- No web/search tool is given to the agents.\n- `forms.setPublishSettings` is new: if it errors, the lecturer publishes manually from the Form editor.",
+        "height": 200,
+        "width": 480,
+        "color": 3
+      },
+      "id": "900fbe74-d9c2-45d4-9c2a-8fc4de635625",
+      "name": "Note 3",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4080,
+        352
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Lecturer Form": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Split PDFs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Split PDFs": {
+      "main": [
+        [
+          {
+            "node": "Gemini - Transcribe PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini - Transcribe PDF": {
+      "main": [
+        [
+          {
+            "node": "Build Chunks & Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Chunks & Plan": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Batches": {
+      "main": [
+        [
+          {
+            "node": "Flatten Questions",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Compose Writer Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose Writer Input": {
+      "main": [
+        [
+          {
+            "node": "Writer Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Writer Model (Gemini Flash)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Writer Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Writer Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Writer Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Writer Agent": {
+      "main": [
+        [
+          {
+            "node": "Validate Questions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Questions": {
+      "main": [
+        [
+          {
+            "node": "Any to Review?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any to Review?": {
+      "main": [
+        [
+          {
+            "node": "Reviewer Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reviewer Model (Gemini Pro)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Reviewer Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reviewer Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Reviewer Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reviewer Agent": {
+      "main": [
+        [
+          {
+            "node": "Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide": {
+      "main": [
+        [
+          {
+            "node": "Batch Done?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Batch Done?": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Batches",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Compose Writer Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flatten Questions": {
+      "main": [
+        [
+          {
+            "node": "Save to Question Bank",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Question Bank": {
+      "main": [
+        [
+          {
+            "node": "Build Form Body",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Form Body": {
+      "main": [
+        [
+          {
+            "node": "Forms - Create",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forms - Create": {
+      "main": [
+        [
+          {
+            "node": "Build Quiz Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Quiz Items": {
+      "main": [
+        [
+          {
+            "node": "Forms - Add Quiz Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forms - Add Quiz Items": {
+      "main": [
+        [
+          {
+            "node": "Build Answer Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Answer Key": {
+      "main": [
+        [
+          {
+            "node": "PDF - Render Answer Key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF - Render Answer Key": {
+      "main": [
+        [
+          {
+            "node": "Name PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Name PDF": {
+      "main": [
+        [
+          {
+            "node": "Email Lecturer - Draft Package",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Lecturer - Draft Package": {
+      "main": [
+        [
+          {
+            "node": "Prepare Run Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Run Log": {
+      "main": [
+        [
+          {
+            "node": "Log Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Run": {
+      "main": [
+        [
+          {
+            "node": "Approval - Publish to Students?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approval - Publish to Students?": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Forms - Publish",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Forms - Publish": {
+      "main": [
+        [
+          {
+            "node": "Mark Published",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Published": {
+      "main": [
+        [
+          {
+            "node": "Email Lecturer - Published",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "99894863-13d7-4442-a893-fe383e6ce3c4",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "c1729f30ce131e31b3246ec49ecdb7915318e3f889353c36589b93b2145d42e6"
+  },
+  "nodeGroups": [],
+  "id": "ebPBA7pNx6qgYYdm",
+  "tags": []
+}
